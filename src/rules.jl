@@ -33,31 +33,32 @@
 @define_diffrule Base.cotd(x)                 = :( - deg2rad(1 + cotd($x)^2)  )
 @define_diffrule Base.sinpi(x)                = :(  π * cospi($x)                      )
 @define_diffrule Base.cospi(x)                = :( -(π * sinpi($x))                    )
-@define_diffrule Base.asin(x)                 = :(  inv(sqrt((1 - $x) * (1 + $x)))      )
-@define_diffrule Base.acos(x)                 = :( -inv(sqrt((1 - $x) * (1 + $x)))      )
-@define_diffrule Base.atan(x)                 = :(  inv(1 + $x^2)                      )
+@define_diffrule Base.asin(x)                 = :(  inv(sqrt($(_1mx²(x))))              )
+@define_diffrule Base.acos(x)                 = :( -inv(sqrt($(_1mx²(x))))              )
+# `one(x)` instead of `1`: `hypot(1, 1f0) isa Float64` on Julia < 1.12
+@define_diffrule Base.atan(x)                 = :(  abs2(inv(hypot(one($x), $x))) )
 # `inv(abs(x)) / ...` instead of `inv(abs(x) * ...)`: avoid underflow of `inv(x^2)^2` in
 # higher-order derivatives
 @define_diffrule Base.asec(x)                 = :(  inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
 @define_diffrule Base.acsc(x)                 = :( -inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
-@define_diffrule Base.acot(x)                 = :( -inv(1 + $x^2)                      )
-@define_diffrule Base.asind(x)                = :(  inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
-@define_diffrule Base.acosd(x)                = :(  -inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
-@define_diffrule Base.atand(x)                = :(  inv(deg2rad(1 + $x^2))  )
+@define_diffrule Base.acot(x)                 = :( -abs2(inv(hypot(one($x), $x))) )
+@define_diffrule Base.asind(x)                = :(  inv(deg2rad(sqrt($(_1mx²(x)))))  )
+@define_diffrule Base.acosd(x)                = :(  -inv(deg2rad(sqrt($(_1mx²(x)))))  )
+@define_diffrule Base.atand(x)                = :(  rad2deg(abs2(inv(hypot(one($x), $x)))) )
 @define_diffrule Base.asecd(x)                = :(  rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
 @define_diffrule Base.acscd(x)                = :(  -rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
-@define_diffrule Base.acotd(x)                = :(  -inv(deg2rad(1 + $x^2))  )
+@define_diffrule Base.acotd(x)                = :(  -rad2deg(abs2(inv(hypot(one($x), $x)))) )
 @define_diffrule Base.sinh(x)                 = :(  cosh($x)                           )
 @define_diffrule Base.cosh(x)                 = :(  sinh($x)                           )
 @define_diffrule Base.tanh(x)                 = :(  sech($x)^2                         )
 @define_diffrule Base.sech(x)                 = :( -tanh($x) * sech($x)                )
 @define_diffrule Base.csch(x)                 = :( -coth($x) * csch($x)                )
 @define_diffrule Base.coth(x)                 = :( -(csch($x)^2)                       )
-@define_diffrule Base.asinh(x)                = :(  inv(sqrt($x^2 + 1))                )
+@define_diffrule Base.asinh(x)                = :(  inv(hypot($x, one($x))) )
 @define_diffrule Base.acosh(x)                = :(  inv(sqrt($x - 1) * sqrt($x + 1))     )
-@define_diffrule Base.atanh(x)                = :(  inv((1 - $x) * (1 + $x))            )
-@define_diffrule Base.asech(x)                = :( -inv($x * sqrt((1 - $x) * (1 + $x))) )
-@define_diffrule Base.acsch(x)                = :( -inv(abs($x) * sqrt(1 + $x^2))      )
+@define_diffrule Base.atanh(x)                = :(  inv($(_1mx²(x)))                    )
+@define_diffrule Base.asech(x)                = :( -inv($x * sqrt($(_1mx²(x))))         )
+@define_diffrule Base.acsch(x)                = :( -inv(abs($x)) / hypot(one($x), $x) )
 # `|x| > 1`: avoid underflow of `inv((1 - x) * (1 + x))^2` in higher-order derivatives
 @define_diffrule Base.acoth(x)                = :(  inv(1 - $x) * inv(1 + $x)          )
 @define_diffrule Base.sinc(x)                 = :(  cosc($x)                           )
@@ -75,6 +76,44 @@
 # that need their own special definition of `abs`.
 _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 
+# Higher-order derivatives (e.g., computed with nested forward-mode AD) differentiate the
+# expressions of the rules. The following helpers construct expressions that are numerically
+# stable when evaluated *and* differentiated.
+# They branch with `ifelse` instead of `?:` and `&&` to support symbolic arguments (e.g.,
+# Symbolics.jl), for which comparisons do not return a `Bool`.
+
+# `1 - x^2`, avoiding catastrophic cancellation near `|x| = 1` in `1 - x^2` and near `x = 0` in
+# the derivative of `(1 - x) * (1 + x)`, i.e., `(1 - x) - (1 + x)`
+# (`fma(-x, x, 1)` would be exact but `fma` is not defined for all `Real`s)
+_1mx²(x) = :(ifelse(abs($x) < 0.5, 1 - $x^2, (1 - $x) * (1 + $x)))
+
+# `xs[i] / hypot(xs...)`, computed by rescaling with the argument of largest magnitude to avoid
+# over- and underflow and catastrophic cancellation in its derivatives
+function _hypot_partial(xs::Tuple, i::Int)
+    n = length(xs)
+    xi = xs[i]
+    ex = nothing
+    for j in n:-1:1
+        xj = xs[j]
+        scaled = ntuple(k -> k == j ? :(one($xj)) : :($(xs[k]) / $xj), n)
+        ex_j = if j == i
+            # avoid differentiating `sign(xi)`
+            :(ifelse($xi > 0, inv(hypot($(scaled...))), -inv(hypot($(scaled...)))))
+        else
+            :(($xi / abs($xj)) / hypot($(scaled...)))
+        end
+        ex = if ex === nothing
+            ex_j
+        else
+            # `xs[j]` is of largest magnitude if it is not smaller than all subsequent arguments
+            # (all previous arguments are smaller than at least one subsequent argument)
+            cond = foldr((a, b) -> :($a & $b), ntuple(k -> :(abs($xj) >= abs($(xs[j + k]))), n - j))
+            :(ifelse($cond, $ex_j, $ex))
+        end
+    end
+    return ex
+end
+
 # binary #
 #--------#
 
@@ -85,8 +124,8 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 @define_diffrule Base.:\(x, y) = :( -($y / $x / $x)    ), :( one($y) / ($x)     )
 @define_diffrule Base.:^(x, y) = :( $y * ($x^($y - 1)) ), :( ($x isa Real && $x<=0) ? Base.oftype(float($x), NaN) : ($x^$y)*log($x) )
 
-@define_diffrule Base.atan(x, y)    = :( $y / ($x^2 + $y^2)                                 ), :( -$x / ($x^2 + $y^2)                                                     )
-@define_diffrule Base.hypot(x, y)  = :( $x / hypot($x, $y)                                      ), :(  $y / hypot($x, $y)                                                     )
+@define_diffrule Base.atan(x, y)    = :( $y / hypot($x, $y) / hypot($x, $y)                     ), :( -($x / hypot($x, $y) / hypot($x, $y))                                   )
+@define_diffrule Base.hypot(x, y)  = _hypot_partial((x, y), 1), _hypot_partial((x, y), 2)
 @define_diffrule Base.log(b, x)    = :( log($x) * inv(-log($b)^2 * $b)                          ), :( inv($x) / log($b)                                                       )
 @define_diffrule Base.ldexp(x, y)  = :( oftype($x, exp2($y))                                                ), :NaN
 
@@ -99,7 +138,7 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 # trinary #
 #---------#
 
-@define_diffrule Base.hypot(x, y, z) = :( $x / hypot($x, $y, $z) ), :( $y / hypot($x, $y, $z) ), :( $z / hypot($x, $y, $z) )
+@define_diffrule Base.hypot(x, y, z) = _hypot_partial((x, y, z), 1), _hypot_partial((x, y, z), 2), _hypot_partial((x, y, z), 3)
 
 #=
 
@@ -270,10 +309,10 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 @define_diffrule NaNMath.sin(x)    = :(  NaNMath.cos($x)                            )
 @define_diffrule NaNMath.cos(x)    = :( -NaNMath.sin($x)                            )
 @define_diffrule NaNMath.tan(x)    = :(  1 + NaNMath.pow(NaNMath.tan($x), 2)        )
-@define_diffrule NaNMath.asin(x)   = :(  inv(NaNMath.sqrt((1 - $x) * (1 + $x)))  )
-@define_diffrule NaNMath.acos(x)   = :(  -inv(NaNMath.sqrt((1 - $x) * (1 + $x))) )
+@define_diffrule NaNMath.asin(x)   = :(  inv(NaNMath.sqrt($(_1mx²(x))))  )
+@define_diffrule NaNMath.acos(x)   = :(  -inv(NaNMath.sqrt($(_1mx²(x)))) )
 @define_diffrule NaNMath.acosh(x)  = :(  inv(NaNMath.sqrt($x - 1) * NaNMath.sqrt($x + 1)) )
-@define_diffrule NaNMath.atanh(x)  = :(  inv((1 - $x) * (1 + $x))                )
+@define_diffrule NaNMath.atanh(x)  = :(  inv($(_1mx²(x)))                        )
 @define_diffrule NaNMath.log(x)    = :(  inv($x)                                    )
 @define_diffrule NaNMath.log2(x)   = :(  inv($logtwo * $x)                          )
 @define_diffrule NaNMath.log10(x)  = :(  inv($logten * $x)                          )
@@ -307,8 +346,9 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 @define_diffrule LogExpFunctions.log1mexp(x) = :(exp($x) / expm1($x))
 @define_diffrule LogExpFunctions.log2mexp(x) = :(-exp($x) / (1 - expm1($x)))
 @define_diffrule LogExpFunctions.logexpm1(x) = :(-inv(expm1(-$x)))
-@define_diffrule LogExpFunctions.log1pmx(x) = :(-$x / (1 + $x))
-@define_diffrule LogExpFunctions.logmxp1(x) = :((1 - $x) / $x)
+# avoid catastrophic cancellation in the derivatives for large `x`
+@define_diffrule LogExpFunctions.log1pmx(x) = :($x < 1 ? -$x / (1 + $x) : inv(1 + $x) - 1)
+@define_diffrule LogExpFunctions.logmxp1(x) = :($x < 2 ? (1 - $x) / $x : inv($x) - 1)
 @define_diffrule LogExpFunctions.logcosh(x) = :(tanh($x))
 @define_diffrule LogExpFunctions.logabssinh(x) = :(coth($x))
 @define_diffrule LogExpFunctions.logabstanh(x) = :(2 * csch(2 * $x))
@@ -326,9 +366,11 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
     :(LogExpFunctions.logistic($x == $y && isinf($x) ? zero($x - $y) : $x - $y)),
     :(LogExpFunctions.logistic($x == $y && isinf($x) ? zero($x - $y) : $y - $x))
 # `x - y` is `NaN` if `x == y == -Inf`
+# Use `-inv(expm1(-z)) = exp(z) / expm1(z)` where it avoids over- and underflow of `inv(expm1(-z))^2`
+# in higher-order derivatives
 @define_diffrule LogExpFunctions.logsubexp(x, y) =
-    :(-inv(expm1(-($x == $y == -Inf ? zero($x - $y) : $x - $y)))),
-    :(-inv(expm1($x == $y == -Inf ? zero($x - $y) : $x - $y)))
+    :(let z = $x == $y == -Inf ? zero($x - $y) : $x - $y; z > 0 ? -inv(expm1(-z)) : exp(z) / expm1(z) end),
+    :(let z = $x == $y == -Inf ? zero($x - $y) : $x - $y; z < 0 ? -inv(expm1(z)) : exp(-z) / expm1(-z) end)
 @define_diffrule LogExpFunctions.xlog1py(x, y) =
     :(log1p($y)),
     :(z = $x / (1 + $y); iszero($x) && !isnan($y) ? zero(z) : z)
