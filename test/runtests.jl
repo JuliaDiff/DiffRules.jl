@@ -340,6 +340,7 @@ end
 
 # Test accuracy of rules that suffered from cancellation or intermediate over- or underflow
 for (M, f, xs) in [
+    (:Base, :asinh, (1e200, -1e300)),
     (:LogExpFunctions, :log2mexp, (-620.3223479011435,)),
 ]
     deriv = DiffRules.diffrule(M, f, :x)
@@ -351,6 +352,16 @@ for (M, f, xs) in [
         end
         @test $deriv ≈ expected rtol = 8 * eps()
     end
+end
+derivs = DiffRules.diffrule(:Base, :atan, :x, :y)
+@eval let x = 1e200, y = 2e200
+    @test $(derivs[1]) ≈ 0.4e-200 rtol = 8 * eps()
+    @test $(derivs[2]) ≈ -0.2e-200 rtol = 8 * eps()
+end
+derivs = DiffRules.diffrule(:Base, :hypot, :x, :y)
+@eval let x = Inf, y = 1.0
+    @test $(derivs[1]) === 1.0
+    @test $(derivs[2]) === 0.0
 end
 
 end
@@ -379,11 +390,31 @@ end
     (:LogExpFunctions, :logabstanh, [(-200.0,), (200.0,), (40.0,)]),
     (:LogExpFunctions, :logistic, [(1e-10,), (-1e-5,), (30.0,)]),
     (:LogExpFunctions, :log1pexp, [(1e-10,), (-1e-5,)]),
+    (:LogExpFunctions, :log1pmx, [(700.0,), (1e10,), (-0.5,)]),
+    (:LogExpFunctions, :logmxp1, [(700.0,), (1e10,), (0.5,)]),
+    (:LogExpFunctions, :logsubexp, [(0.0, -400.0), (-400.0, 0.0), (0.0, 800.0), (800.0, 0.0), (1.0, 1.0 + 1e-10)]),
+    (:Base, :asin, [(1e-10,), (-1e-5,), (0.5,), (1 - 1e-6,)]),
+    (:Base, :acos, [(1e-10,), (-1e-5,)]),
+    (:Base, :asind, [(1e-10,)]),
+    (:Base, :acosd, [(1e-10,)]),
+    (:Base, :atanh, [(1e-10,), (-1e-5,)]),
+    (:NaNMath, :asin, [(1e-10,)]),
+    (:NaNMath, :acos, [(1e-10,)]),
+    (:NaNMath, :atanh, [(1e-10,)]),
     (:Base, :asec, [(1e90,), (-1e80,), (1 + 1e-6,)]),
     (:Base, :acsc, [(1e90,)]),
     (:Base, :asecd, [(1e90,)]),
     (:Base, :acscd, [(1e90,)]),
     (:Base, :acoth, [(1e90,), (-1e80,), (1 + 1e-6,)]),
+    (:Base, :atan, [(1e90,), (-1e80,), (1e-10,)]),
+    (:Base, :acot, [(1e90,)]),
+    (:Base, :atand, [(1e90,)]),
+    (:Base, :acotd, [(1e90,)]),
+    (:Base, :acsch, [(1e90,), (1e-10,)]),
+    (:Base, :asinh, [(1e90,), (1e200,), (1e-10,)]),
+    (:Base, :hypot, [(1.0, 1e-8), (1e-8, 1.0), (-1.0, 1e-8), (1e200, 1e200), (1e-200, 2e-200)]),
+    (:Base, :hypot, [(1.0, 1e-8, 2e-8), (1e-8, -1.0, 1e-9), (1e200, 1e200, 1e200)]),
+    (:Base, :atan, [(1e200, 1e200), (-1e100, 1.0), (1.0, 1e100)]),
 ]
     n = length(first(ps))
     args = ntuple(i -> Symbol(:x, i), n)
