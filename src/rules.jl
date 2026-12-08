@@ -36,14 +36,16 @@
 @define_diffrule Base.asin(x)                 = :(  inv(sqrt((1 - $x) * (1 + $x)))      )
 @define_diffrule Base.acos(x)                 = :( -inv(sqrt((1 - $x) * (1 + $x)))      )
 @define_diffrule Base.atan(x)                 = :(  inv(1 + $x^2)                      )
-@define_diffrule Base.asec(x)                 = :(  inv(abs($x) * sqrt(($x - 1) * ($x + 1))) )
-@define_diffrule Base.acsc(x)                 = :( -inv(abs($x) * sqrt(($x - 1) * ($x + 1))) )
+# `inv(abs(x)) / ...` instead of `inv(abs(x) * ...)`: avoid underflow of `inv(x^2)^2` in
+# higher-order derivatives
+@define_diffrule Base.asec(x)                 = :(  inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
+@define_diffrule Base.acsc(x)                 = :( -inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
 @define_diffrule Base.acot(x)                 = :( -inv(1 + $x^2)                      )
 @define_diffrule Base.asind(x)                = :(  inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
 @define_diffrule Base.acosd(x)                = :(  -inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
 @define_diffrule Base.atand(x)                = :(  inv(deg2rad(1 + $x^2))  )
-@define_diffrule Base.asecd(x)                = :(  inv(deg2rad(abs($x) * sqrt(($x - 1) * ($x + 1))))  )
-@define_diffrule Base.acscd(x)                = :(  -inv(deg2rad(abs($x) * sqrt(($x - 1) * ($x + 1))))  )
+@define_diffrule Base.asecd(x)                = :(  rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
+@define_diffrule Base.acscd(x)                = :(  -rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
 @define_diffrule Base.acotd(x)                = :(  -inv(deg2rad(1 + $x^2))  )
 @define_diffrule Base.sinh(x)                 = :(  cosh($x)                           )
 @define_diffrule Base.cosh(x)                 = :(  sinh($x)                           )
@@ -56,7 +58,8 @@
 @define_diffrule Base.atanh(x)                = :(  inv((1 - $x) * (1 + $x))            )
 @define_diffrule Base.asech(x)                = :( -inv($x * sqrt((1 - $x) * (1 + $x))) )
 @define_diffrule Base.acsch(x)                = :( -inv(abs($x) * sqrt(1 + $x^2))      )
-@define_diffrule Base.acoth(x)                = :(  inv((1 - $x) * (1 + $x))            )
+# `|x| > 1`: avoid underflow of `inv((1 - x) * (1 + x))^2` in higher-order derivatives
+@define_diffrule Base.acoth(x)                = :(  inv(1 - $x) * inv(1 + $x)          )
 @define_diffrule Base.sinc(x)                 = :(  cosc($x)                           )
 @define_diffrule Base.deg2rad(x)              = :(   deg2rad(one($x))  )
 @define_diffrule Base.mod2pi(x)               = :(  isinteger($x / $twoπ) ? oftype(float($x), NaN) : one(float($x)) )
@@ -293,20 +296,22 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 
 # unary
 @define_diffrule LogExpFunctions.xlogx(x) = :(1 + log($x))
-# logistic(x) * logistic(-x), avoiding cancellation in `1 - logistic(x)`
-@define_diffrule LogExpFunctions.logistic(x) = :(let e = exp(-abs($x)); e / (1 + e)^2 end)
+# logistic(x) * logistic(-x), avoiding cancellation in `1 - logistic(x)` and, in the
+# derivative of `e / (1 + e)^2` with `e = exp(-|x|)`, near `x = 0`
+@define_diffrule LogExpFunctions.logistic(x) = :(abs2(sech($x / 2)) / 4)
 @define_diffrule LogExpFunctions.logit(x) = :(inv($x * (1 - $x)))
 # avoid overflow of `x^2`
 @define_diffrule LogExpFunctions.log1psq(x) = :(abs($x) < 1 ? 2 * $x / (1 + $x^2) : 2 / ($x + inv($x)))
 @define_diffrule LogExpFunctions.log1pexp(x) = :(LogExpFunctions.logistic($x))
-@define_diffrule LogExpFunctions.log1mexp(x) = :(-inv(expm1(-$x)))
-@define_diffrule LogExpFunctions.log2mexp(x) = :(-exp($x - LogExpFunctions.log2mexp($x)))
+# avoid over- and underflow of `inv(expm1(-x))^2` in higher-order derivatives
+@define_diffrule LogExpFunctions.log1mexp(x) = :(exp($x) / expm1($x))
+@define_diffrule LogExpFunctions.log2mexp(x) = :(-exp($x) / (1 - expm1($x)))
 @define_diffrule LogExpFunctions.logexpm1(x) = :(-inv(expm1(-$x)))
 @define_diffrule LogExpFunctions.log1pmx(x) = :(-$x / (1 + $x))
 @define_diffrule LogExpFunctions.logmxp1(x) = :((1 - $x) / $x)
 @define_diffrule LogExpFunctions.logcosh(x) = :(tanh($x))
 @define_diffrule LogExpFunctions.logabssinh(x) = :(coth($x))
-@define_diffrule LogExpFunctions.logabstanh(x) = :(2 / sinh(2 * $x))
+@define_diffrule LogExpFunctions.logabstanh(x) = :(2 * csch(2 * $x))
 @define_diffrule LogExpFunctions.loglogistic(x) = :(LogExpFunctions.logistic(-$x))
 @define_diffrule LogExpFunctions.log1mlogistic(x) = :(-LogExpFunctions.logistic($x))
 @define_diffrule LogExpFunctions.logitexp(x) = :(-inv(expm1($x)))

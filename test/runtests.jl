@@ -8,6 +8,9 @@ import SpecialFunctions, NaNMath, LogExpFunctions
 import Random
 Random.seed!(1)
 
+include("dual.jl")
+using .TestDual: derivatives
+
 # Set `max_range` to avoid domain errors.
 const finitediff = central_fdm(5, 1, max_range=1e-3)
 
@@ -335,6 +338,94 @@ end
     end
 end
 
+# Test accuracy of rules that suffered from cancellation or intermediate over- or underflow
+for (M, f, xs) in [
+    (:LogExpFunctions, :log2mexp, (-620.3223479011435,)),
+]
+    deriv = DiffRules.diffrule(M, f, :x)
+    @eval for x in $xs
+        expected = setprecision(BigFloat, 256) do
+            let x = big(x)
+                Float64($deriv)
+            end
+        end
+        @test $deriv ≈ expected rtol = 8 * eps()
+    end
+end
+
+end
+
+# Higher-order derivatives (e.g., computed with nested `ForwardDiff.Dual`s) differentiate the
+# expressions of the rules: they must not suffer from catastrophic cancellation or intermediate
+# over- and underflow either
+@testset "TestDual" begin
+    for T in (Float32, Float64, BigFloat)
+        x, y = T(0.7), T(1.3)
+        @test derivatives(exp, (x,), (1, 1, 1)) ≈ exp(x)
+        @test derivatives(sin, (x,), (1, 1)) ≈ -sin(x)
+        @test derivatives(z -> z^3 - 2z, (x,), (1, 1)) ≈ 6x
+        @test derivatives(z -> z^3 - 2z, (x,), (1, 1, 1)) ≈ 6
+        @test derivatives((a, b) -> a * b + b / a, (x, y), (1, 2)) ≈ 1 - 1 / x^2
+        @test derivatives((a, b) -> a * b + b / a, (x, y), (1, 1)) ≈ 2y / x^3
+        @test derivatives(hypot, (x, y, T(2)), (1, 3)) ≈ -2x / hypot(x, y, 2)^3
+    end
+
+    # Predicates and comparisons as in ForwardDiff
+    Dual = TestDual.Dual
+    @test signbit(Dual(0.0, -1.0))
+    @test !signbit(Dual(-0.0, 0.0))
+    @test Dual(1.0, 1.0) != 1.0
+    @test Dual(1.0, 0.0) == 1.0
+    @test Dual(1.0, 1.0) > 1.0
+    @test Dual(1.0, 1.0) >= Dual(1.0, 0.0)
+    @test !iszero(Dual(0.0, 1.0))
+    @test isnan(Dual(NaN, 0.0))
+    @test !isinf(Dual(NaN, 0.0))
+    @test isequal(Dual(NaN, 0.0), Dual(NaN, 0.0))
+    @test !isequal(Dual(-0.0, 0.0), Dual(0.0, 0.0))
+    @test isless(Dual(-0.0, 0.0), Dual(0.0, 0.0))
+    @test isless(Dual(-0.0, 0.0), 0.0)
+    @test isless(0.0, Dual(0.0, 1.0))
+
+    # Zero partials are strong zeros (as in ForwardDiff's NaN-safe mode)
+    @test isequal(sqrt(Dual(0.0, 0.0)), Dual(0.0, 0.0))
+    @test isequal(Dual(Inf, 1.0) * Dual(2.0, 0.0), Dual(Inf, 2.0))
+    @test isequal(Dual(1.0, 0.0) / Dual(0.0, 0.0), Dual(Inf, 0.0))
+    @test derivatives((a, b) -> a * b, (Inf, 2.0), (1,)) === 2.0
+end
+
+# Points at which the evaluation of the (higher-order) derivatives with nested dual numbers
+# failed previously
+@testset "higher-order accuracy: ($M, $f)" for (M, f, ps) in [
+    (:LogExpFunctions, :log1mexp, [(-400.0,), (-700.0,), (-800.0,), (-1e-10,)]),
+    (:LogExpFunctions, :log2mexp, [(-400.0,), (-700.0,)]),
+    (:LogExpFunctions, :logabstanh, [(-200.0,), (200.0,), (40.0,)]),
+    (:LogExpFunctions, :logistic, [(1e-10,), (-1e-5,), (30.0,)]),
+    (:LogExpFunctions, :log1pexp, [(1e-10,), (-1e-5,)]),
+    (:Base, :asec, [(1e90,), (-1e80,), (1 + 1e-6,), (-1 - 1e-9,)]),
+    (:Base, :acsc, [(1e90,)]),
+    (:Base, :asecd, [(1e90,)]),
+    (:Base, :acscd, [(1e90,)]),
+    (:Base, :acoth, [(1e90,), (-1e80,), (1 + 1e-6,)]),
+]
+    n = length(first(ps))
+    args = ntuple(i -> Symbol(:x, i), n)
+    exs = n == 1 ? (DiffRules.diffrule(M, f, args...),) : DiffRules.diffrule(M, f, args...)
+    for ex in exs
+        @eval let g = ($(args...),) -> $ex
+            for T in (Float32, Float64), p in $ps, order in 1:3, dims in Iterators.product(ntuple(_ -> 1:$n, order - 1)...)
+                issorted(dims) || continue
+                all(isfinite, T.(p)) || continue
+                # `p` is exact in `BigFloat`, so this is the derivative at `p` up to ~1e-140
+                expected = setprecision(BigFloat, 512) do
+                    T(derivatives(g, big.(T.(p)), dims))
+                end
+                # Skip results that are not representable as normal numbers in `T`
+                (isfinite(expected) && !iszero(expected) && !issubnormal(expected)) || continue
+                @test derivatives(g, T.(p), dims) ≈ expected rtol = 64 * eps(T)
+            end
+        end
+    end
 end
 
     @testset "diffrules" begin
