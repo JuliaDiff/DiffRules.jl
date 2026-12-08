@@ -412,17 +412,18 @@ end
     args = ntuple(i -> Symbol(:x, i), n)
     exs = n == 1 ? (DiffRules.diffrule(M, f, args...),) : DiffRules.diffrule(M, f, args...)
     for ex in exs
-        g = @eval ($(args...),) -> $ex
-        for T in (Float32, Float64), p in ps, order in 1:3, dims in Iterators.product(ntuple(_ -> 1:n, order - 1)...)
-            issorted(dims) || continue
-            all(isfinite, T.(p)) || continue
-            # `p` is exact in `BigFloat`, so this is the derivative at `p` up to ~1e-140
-            expected = setprecision(BigFloat, 512) do
-                T(Base.invokelatest(derivatives, g, big.(T.(p)), dims))
+        @eval let g = ($(args...),) -> $ex
+            for T in (Float32, Float64), p in $ps, order in 1:3, dims in Iterators.product(ntuple(_ -> 1:$n, order - 1)...)
+                issorted(dims) || continue
+                all(isfinite, T.(p)) || continue
+                # `p` is exact in `BigFloat`, so this is the derivative at `p` up to ~1e-140
+                expected = setprecision(BigFloat, 512) do
+                    T(derivatives(g, big.(T.(p)), dims))
+                end
+                # Skip results that are not representable as normal numbers in `T`
+                (isfinite(expected) && !iszero(expected) && !issubnormal(expected)) || continue
+                @test derivatives(g, T.(p), dims) ≈ expected rtol = 64 * eps(T)
             end
-            # Skip results that are not representable as normal numbers in `T`
-            (isfinite(expected) && !iszero(expected) && !issubnormal(expected)) || continue
-            @test Base.invokelatest(derivatives, g, T.(p), dims) ≈ expected rtol = 64 * eps(T)
         end
     end
 end
