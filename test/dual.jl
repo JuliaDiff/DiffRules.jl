@@ -28,32 +28,42 @@ Base.zero(::Type{Dual{T}}) where {T<:Real} = Dual(zero(T), zero(T))
 Base.zero(x::Dual) = zero(typeof(x)) # the fallback is `oftype(x, 0)`
 Base.one(::Type{Dual{T}}) where {T<:Real} = Dual(one(T), zero(T))
 
-# Predicates and comparisons
-# The fallbacks in Base are incorrect for `Dual`s of floating point numbers (e.g.,
-# `isnan(::Number) = false` and `isequal(x, y) = x == y`), so define the same set as ForwardDiff
-for f in (:isnan, :isinf, :isfinite, :issubnormal, :isinteger)
+# Predicates and comparisons, as in ForwardDiff
+# Some fallbacks in Base are incorrect for `Dual`s of floating point numbers (e.g.,
+# `isnan(::Number) = false` and `isequal(x, y) = x == y`) or not defined for `Dual`s. Others are
+# correct given the methods below (e.g., `isinf(x::Real) = !isnan(x) & !isfinite(x)`,
+# `signbit(x::Real) = x < 0`, `iszero(x) = x == zero(x)`, and `>(x, y) = y < x`).
+for f in (:isnan, :isfinite, :issubnormal, :isinteger)
     @eval Base.$f(x::Dual) = $f(x.value)
 end
-for (f, xy, x, y) in (
+# Methods for `Dual`s and other reals are required since Base does not promote them; therefore
+# also methods for `Dual`s of the same type are required, even if the fallback in Base would be
+# correct (e.g., `<=(x::T, y::T) where {T<:Real} = (x == y) | (x < y)`), to resolve ambiguities.
+# Other subtypes of `Real` resolve ambiguities with methods in Base.
+for (f, xy, x, y, Rs) in (
     (:<, :(x.value < y.value || (x.value == y.value && x.partial < y.partial)),
          :(x.value < y || (x.value == y && x.partial < zero(x.partial))),
-         :(x < y.value || (x == y.value && zero(y.partial) < y.partial))),
+         :(x < y.value || (x == y.value && zero(y.partial) < y.partial)),
+         (:Real,)),
     (:<=, :(x.value < y.value || (x.value == y.value && x.partial <= y.partial)),
           :(x.value < y || (x.value == y && x.partial <= zero(x.partial))),
-          :(x < y.value || (x == y.value && zero(y.partial) <= y.partial))),
-    (:isless, :(isless(x.value, y.value) || (isequal(x.value, y.value) && isless(x.partial, y.partial))),
-              :(isless(x.value, y) || (isequal(x.value, y) && isless(x.partial, zero(x.partial)))),
-              :(isless(x, y.value) || (isequal(x, y.value) && isless(zero(y.partial), y.partial)))),
+          :(x < y.value || (x == y.value && zero(y.partial) <= y.partial)),
+          (:Real,)),
     (:(==), :(x.value == y.value && x.partial == y.partial),
             :(x.value == y && iszero(x.partial)),
-            :(x == y.value && iszero(y.partial))),
+            :(x == y.value && iszero(y.partial)),
+            (:Real, :AbstractIrrational)),
     (:isequal, :(isequal(x.value, y.value) && isequal(x.partial, y.partial)),
                :(isequal(x.value, y) && iszero(x.partial)),
-               :(isequal(x, y.value) && iszero(y.partial))),
+               :(isequal(x, y.value) && iszero(y.partial)),
+               (:Real, :AbstractFloat)),
+    (:isless, :(isless(x.value, y.value) || (isequal(x.value, y.value) && isless(x.partial, y.partial))),
+              :(isless(x.value, y) || (isequal(x.value, y) && isless(x.partial, zero(x.partial)))),
+              :(isless(x, y.value) || (isequal(x, y.value) && isless(zero(y.partial), y.partial))),
+              (:Real, :AbstractFloat)),
 )
     @eval Base.$f(x::Dual{T}, y::Dual{T}) where {T<:Real} = $xy
-    # `AbstractFloat` and `AbstractIrrational` resolve ambiguities with methods in Base
-    for R in (:Real, :AbstractFloat, :AbstractIrrational)
+    for R in Rs
         @eval begin
             Base.$f(x::Dual, y::$R) = $x
             Base.$f(x::$R, y::Dual) = $y
