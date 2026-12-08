@@ -369,6 +369,29 @@ end
         @test derivatives((a, b) -> a * b + b / a, (x, y), (1, 1)) ≈ 2y / x^3
         @test derivatives(hypot, (x, y, T(2)), (1, 3)) ≈ -2x / hypot(x, y, 2)^3
     end
+
+    # Predicates and comparisons as in ForwardDiff
+    Dual = TestDual.Dual
+    @test signbit(Dual(0.0, -1.0))
+    @test !signbit(Dual(-0.0, 0.0))
+    @test Dual(1.0, 1.0) != 1.0
+    @test Dual(1.0, 0.0) == 1.0
+    @test Dual(1.0, 1.0) > 1.0
+    @test Dual(1.0, 1.0) >= Dual(1.0, 0.0)
+    @test !iszero(Dual(0.0, 1.0))
+    @test isnan(Dual(NaN, 0.0))
+    @test !isinf(Dual(NaN, 0.0))
+    @test isequal(Dual(NaN, 0.0), Dual(NaN, 0.0))
+    @test !isequal(Dual(-0.0, 0.0), Dual(0.0, 0.0))
+    @test isless(Dual(-0.0, 0.0), Dual(0.0, 0.0))
+    @test isless(Dual(-0.0, 0.0), 0.0)
+    @test isless(0.0, Dual(0.0, 1.0))
+
+    # Zero partials are strong zeros (as in ForwardDiff's NaN-safe mode)
+    @test isequal(sqrt(Dual(0.0, 0.0)), Dual(0.0, 0.0))
+    @test isequal(Dual(Inf, 1.0) * Dual(2.0, 0.0), Dual(Inf, 2.0))
+    @test isequal(Dual(1.0, 0.0) / Dual(0.0, 0.0), Dual(Inf, 0.0))
+    @test derivatives((a, b) -> a * b, (Inf, 2.0), (1,)) === 2.0
 end
 
 # Points at which the evaluation of the (higher-order) derivatives with nested dual numbers

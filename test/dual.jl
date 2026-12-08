@@ -2,8 +2,11 @@
 #
 # Higher-order derivatives computed by nested forward-mode AD (e.g., ForwardDiff) differentiate
 # the derivative *expressions* defined in DiffRules. Hence these expressions must be numerically
-# stable not only when evaluated but also when differentiated. This module mimics ForwardDiff's
-# arithmetic (which can't be used here since it depends on DiffRules) to test this property.
+# stable not only when evaluated but also when differentiated. To test this property, all
+# differentiable functions (including arithmetic) of the dual numbers in this module are defined
+# by the rules in DiffRules (ForwardDiff can't be used here since it depends on DiffRules).
+# Predicates and comparisons are defined as in ForwardDiff, and zero partials are strong zeros as
+# in ForwardDiff with `nansafe_mode` enabled.
 module TestDual
 
 using DiffRules
@@ -11,98 +14,88 @@ import SpecialFunctions, NaNMath, LogExpFunctions
 
 export derivatives
 
-# WARNING: `Dual`s are not tagged, the nesting level of a perturbation is defined by the nesting
-# depth of the `Dual` type. Hence nested derivatives are only correct if every new perturbation
-# is at a higher level than all `Dual`s in scope; otherwise perturbations are confused, e.g.,
-# in `derivative(x -> derivative(y -> x * y, 1.0), 2.0)`. Only `derivatives` guarantees this
-# (by promoting all arguments before perturbing one of them), so use it instead of `derivative`
-# and only with functions that do not capture `Dual`s.
+# Dual numbers are not tagged: the nesting level of a perturbation is the nesting depth of the
+# `Dual` type. `derivatives` perturbs all arguments at every level (with zero partials for the
+# arguments that are not differentiated), so all arguments of the differentiated function are
+# of the same type. Methods are only defined for `Dual`s of the same type, and for `Dual`s and
+# other reals that are constants w.r.t. all perturbations.
 struct Dual{T<:Real} <: Real
     value::T
     partial::T
 end
-Dual(value::Real, partial::Real) = Dual(promote(value, partial)...)
-
-value(x::Dual) = x.value
-value(x::Real) = x
-
-# Lower-level duals (and other reals) are constants w.r.t. the perturbation of higher-level duals
-Base.promote_rule(::Type{Dual{T}}, ::Type{S}) where {T<:Real,S<:Real} = Dual{promote_type(T, S)}
-Base.promote_rule(::Type{Dual{T}}, ::Type{Dual{S}}) where {T<:Real,S<:Real} = Dual{promote_type(T, S)}
-# Resolve the conflict with `promote_rule(::Type{BigFloat}, ::Type{<:Real})`
-Base.promote_rule(::Type{BigFloat}, ::Type{Dual{T}}) where {T<:Real} = Dual{promote_type(T, BigFloat)}
-Base.convert(::Type{Dual{T}}, x::Dual{T}) where {T<:Real} = x
-Base.convert(::Type{Dual{T}}, x::Real) where {T<:Real} = Dual{T}(convert(T, x), zero(T))
 
 Base.zero(::Type{Dual{T}}) where {T<:Real} = Dual(zero(T), zero(T))
+Base.zero(x::Dual) = zero(typeof(x)) # the fallback is `oftype(x, 0)`
 Base.one(::Type{Dual{T}}) where {T<:Real} = Dual(one(T), zero(T))
-Base.float(x::Dual) = x
 
-# Non-differentiable functions
-for f in (:isnan, :isinf, :isfinite, :iszero, :isinteger, :signbit)
-    @eval Base.$f(x::Dual) = $f(value(x))
+# Predicates and comparisons
+# The fallbacks in Base are incorrect for `Dual`s of floating point numbers (e.g.,
+# `isnan(::Number) = false` and `isequal(x, y) = x == y`), so define the same set as ForwardDiff
+for f in (:isnan, :isinf, :isfinite, :issubnormal, :isinteger)
+    @eval Base.$f(x::Dual) = $f(x.value)
 end
-for f in (:<, :>, :<=, :>=, :(==), :isless)
-    @eval Base.$f(x::Dual, y::Dual) = $f(value(x), value(y))
-    @eval Base.$f(x::Dual, y::Real) = $f(value(x), y)
-    @eval Base.$f(x::Real, y::Dual) = $f(x, value(y))
-end
-
-# Arithmetic that mirrors ForwardDiff instead of DiffRules
-Base.abs(x::Dual) = signbit(x) ? -x : x
-Base.:/(x::Dual{T}, y::Dual{T}) where {T<:Real} =
-    (invy = inv(y.value); Dual(x.value * invy, x.partial * invy + y.partial * (-x.value * invy^2)))
-Base.:/(x::Dual{Dual{T}}, y::Dual{T}) where {T<:Real} = x / convert(Dual{Dual{T}}, y)
-Base.:/(x::Dual{T}, y::Dual{Dual{T}}) where {T<:Real} = convert(Dual{Dual{T}}, x) / y
-Base.:/(x::Dual, y::Real) = Dual(x.value / y, x.partial / y)
-Base.:/(x::Real, y::Dual) = (z = x / y.value; Dual(z, -(z / y.value) * y.partial))
-Base.:^(x::Dual, n::Integer) =
-    Dual(x.value^n, n == 2 ? 2 * x.value * x.partial : n * x.value^(n - 1) * x.partial)
-
-# Rules in DiffRules
-const SKIP = Set([:/, :^, :abs, :fma, :muladd, :ifelse, :max, :min, :rem2pi, :ldexp, :mod, :rem, :mod2pi])
-for (M, f, arity) in DiffRules.diffrules(; filter_modules=nothing)
-    f in SKIP && continue
-    if arity == 1
-        dx = DiffRules.diffrule(M, f, :(x.value))
-        @eval $M.$f(x::Dual) = Dual($M.$f(x.value), $dx * x.partial)
-    elseif arity == 2
-        dx, dy = DiffRules.diffrule(M, f, :(x.value), :(y.value))
-        if dx !== :NaN && dy !== :NaN
-            @eval begin
-                $M.$f(x::Dual{T}, y::Dual{T}) where {T<:Real} =
-                    Dual($M.$f(x.value, y.value), $dx * x.partial + $dy * y.partial)
-                $M.$f(x::Dual{Dual{T}}, y::Dual{T}) where {T<:Real} = $M.$f(x, convert(Dual{Dual{T}}, y))
-                $M.$f(x::Dual{T}, y::Dual{Dual{T}}) where {T<:Real} = $M.$f(convert(Dual{Dual{T}}, x), y)
-            end
+for (f, xy, x, y) in (
+    (:<, :(x.value < y.value || (x.value == y.value && x.partial < y.partial)),
+         :(x.value < y || (x.value == y && x.partial < zero(x.partial))),
+         :(x < y.value || (x == y.value && zero(y.partial) < y.partial))),
+    (:<=, :(x.value < y.value || (x.value == y.value && x.partial <= y.partial)),
+          :(x.value < y || (x.value == y && x.partial <= zero(x.partial))),
+          :(x < y.value || (x == y.value && zero(y.partial) <= y.partial))),
+    (:isless, :(isless(x.value, y.value) || (isequal(x.value, y.value) && isless(x.partial, y.partial))),
+              :(isless(x.value, y) || (isequal(x.value, y) && isless(x.partial, zero(x.partial)))),
+              :(isless(x, y.value) || (isequal(x, y.value) && isless(zero(y.partial), y.partial)))),
+    (:(==), :(x.value == y.value && x.partial == y.partial),
+            :(x.value == y && iszero(x.partial)),
+            :(x == y.value && iszero(y.partial))),
+    (:isequal, :(isequal(x.value, y.value) && isequal(x.partial, y.partial)),
+               :(isequal(x.value, y) && iszero(x.partial)),
+               :(isequal(x, y.value) && iszero(y.partial))),
+)
+    @eval Base.$f(x::Dual{T}, y::Dual{T}) where {T<:Real} = $xy
+    # `AbstractFloat` and `AbstractIrrational` resolve ambiguities with methods in Base
+    for R in (:Real, :AbstractFloat, :AbstractIrrational)
+        @eval begin
+            Base.$f(x::Dual, y::$R) = $x
+            Base.$f(x::$R, y::Dual) = $y
         end
-        if dx !== :NaN
-            dx = first(DiffRules.diffrule(M, f, :(x.value), :y))
-            @eval $M.$f(x::Dual, y::Real) = Dual($M.$f(x.value, y), $dx * x.partial)
-        end
-        if dy !== :NaN
-            dy = last(DiffRules.diffrule(M, f, :x, :(y.value)))
-            @eval $M.$f(x::Real, y::Dual) = Dual($M.$f(x, y.value), $dy * y.partial)
-        end
-    elseif arity == 3
-        # Mixed arguments are promoted by the fallbacks in Base
-        dx, dy, dz = DiffRules.diffrule(M, f, :(x.value), :(y.value), :(z.value))
-        @eval $M.$f(x::Dual{T}, y::Dual{T}, z::Dual{T}) where {T<:Real} =
-            Dual($M.$f(x.value, y.value, z.value), $dx * x.partial + $dy * y.partial + $dz * z.partial)
     end
 end
 
-"""
-    derivative(f, x::Real)
+# Zero partials are strong zeros: a `Dual` with zero partial is a constant, and so is the result
+# of any computation with it, even if the derivative of the computation is not finite
+_mul_partial(p::Real, x::Real) = (y = p * x; iszero(p) ? zero(y) : y)
 
-Derivative of `f` at `x`.
-
-Internal: Does not ensure that the perturbation of `x` is at a higher level than any `Dual`s
-captured by `f` (see the warning above).
-"""
-derivative(f, x::Real) = partial(f(Dual(x, one(x))))
-partial(x::Dual) = x.partial
-partial(x::Real) = zero(x) # `x` does not depend on the perturbation
+# All differentiable functions, including arithmetic, are defined by the rules in DiffRules
+for (M, f, arity) in DiffRules.diffrules(; filter_modules=nothing)
+    if arity == 1
+        dx = DiffRules.diffrule(M, f, :(x.value))
+        @eval $M.$f(x::Dual) = Dual($M.$f(x.value), _mul_partial(x.partial, $dx))
+    elseif arity == 2
+        dx, dy = DiffRules.diffrule(M, f, :(x.value), :(y.value))
+        if dx !== :NaN && dy !== :NaN
+            @eval $M.$f(x::Dual{T}, y::Dual{T}) where {T<:Real} = Dual(
+                $M.$f(x.value, y.value), _mul_partial(x.partial, $dx) + _mul_partial(y.partial, $dy)
+            )
+        end
+        dx_const_y = first(DiffRules.diffrule(M, f, :(x.value), :y))
+        dy_const_x = last(DiffRules.diffrule(M, f, :x, :(y.value)))
+        # `Integer` resolves ambiguities with methods such as `^(::Number, ::Integer)` in Base
+        for R in (:Real, :Integer)
+            if dx !== :NaN
+                @eval $M.$f(x::Dual, y::$R) = Dual($M.$f(x.value, y), _mul_partial(x.partial, $dx_const_y))
+            end
+            if dy !== :NaN
+                @eval $M.$f(x::$R, y::Dual) = Dual($M.$f(x, y.value), _mul_partial(y.partial, $dy_const_x))
+            end
+        end
+    elseif arity == 3
+        dx, dy, dz = DiffRules.diffrule(M, f, :(x.value), :(y.value), :(z.value))
+        @eval $M.$f(x::Dual{T}, y::Dual{T}, z::Dual{T}) where {T<:Real} = Dual(
+            $M.$f(x.value, y.value, z.value),
+            _mul_partial(x.partial, $dx) + _mul_partial(y.partial, $dy) + _mul_partial(z.partial, $dz),
+        )
+    end
+end
 
 """
     derivatives(f, xs::Tuple, dims)
@@ -112,11 +105,10 @@ computed with nested dual numbers.
 """
 function derivatives(f, xs::Tuple, dims)
     isempty(dims) && return f(xs...)
-    # Make sure that the new perturbation is at a higher level than all other arguments
     xs = promote(xs...)
     i = last(dims)
-    g(t) = derivatives(f, ntuple(j -> j == i ? t : xs[j], length(xs)), dims[begin:(end - 1)])
-    return derivative(g, xs[i])
+    duals = ntuple(j -> Dual(xs[j], j == i ? one(xs[j]) : zero(xs[j])), length(xs))
+    return derivatives(f, duals, dims[begin:(end - 1)]).partial
 end
 
 end # module
