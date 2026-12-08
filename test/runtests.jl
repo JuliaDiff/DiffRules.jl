@@ -379,7 +379,7 @@ end
     (:LogExpFunctions, :logabstanh, [(-200.0,), (200.0,), (40.0,)]),
     (:LogExpFunctions, :logistic, [(1e-10,), (-1e-5,), (30.0,)]),
     (:LogExpFunctions, :log1pexp, [(1e-10,), (-1e-5,)]),
-    (:Base, :asec, [(1e90,), (-1e80,), (1 + 1e-6,)]),
+    (:Base, :asec, [(1e90,), (-1e80,), (1 + 1e-6,), (-1 - 1e-9,)]),
     (:Base, :acsc, [(1e90,)]),
     (:Base, :asecd, [(1e90,)]),
     (:Base, :acscd, [(1e90,)]),

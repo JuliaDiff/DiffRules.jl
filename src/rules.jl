@@ -36,14 +36,16 @@
 @define_diffrule Base.asin(x)                 = :(  inv(sqrt((1 - $x) * (1 + $x)))      )
 @define_diffrule Base.acos(x)                 = :( -inv(sqrt((1 - $x) * (1 + $x)))      )
 @define_diffrule Base.atan(x)                 = :(  inv(1 + $x^2)                      )
-@define_diffrule Base.asec(x)                 = :(  $(_inv_x_sqrt_x²m1(x))             )
-@define_diffrule Base.acsc(x)                 = :( -$(_inv_x_sqrt_x²m1(x))             )
+# `inv(abs(x)) / ...` instead of `inv(abs(x) * ...)`: avoid underflow of `inv(x^2)^2` in
+# higher-order derivatives
+@define_diffrule Base.asec(x)                 = :(  inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
+@define_diffrule Base.acsc(x)                 = :( -inv(abs($x)) / sqrt(($x - 1) * ($x + 1)) )
 @define_diffrule Base.acot(x)                 = :( -inv(1 + $x^2)                      )
 @define_diffrule Base.asind(x)                = :(  inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
 @define_diffrule Base.acosd(x)                = :(  -inv(deg2rad(sqrt((1 - $x) * (1 + $x))))  )
 @define_diffrule Base.atand(x)                = :(  inv(deg2rad(1 + $x^2))  )
-@define_diffrule Base.asecd(x)                = :(  rad2deg($(_inv_x_sqrt_x²m1(x)))  )
-@define_diffrule Base.acscd(x)                = :(  -rad2deg($(_inv_x_sqrt_x²m1(x)))  )
+@define_diffrule Base.asecd(x)                = :(  rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
+@define_diffrule Base.acscd(x)                = :(  -rad2deg(inv(abs($x)) / sqrt(($x - 1) * ($x + 1)))  )
 @define_diffrule Base.acotd(x)                = :(  -inv(deg2rad(1 + $x^2))  )
 @define_diffrule Base.sinh(x)                 = :(  cosh($x)                           )
 @define_diffrule Base.cosh(x)                 = :(  sinh($x)                           )
@@ -72,14 +74,6 @@
 # We provide this hook for special number types like `Interval`
 # that need their own special definition of `abs`.
 _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
-
-# Higher-order derivatives (e.g., computed with nested forward-mode AD) differentiate the
-# expressions of the rules. The following helpers construct expressions that are numerically
-# stable when evaluated *and* differentiated.
-
-# `inv(abs(x) * sqrt(x^2 - 1))` for `|x| > 1`, avoiding over- and underflow of intermediate
-# values of the order of `x^2` and `inv(x^4)` in higher-order derivatives
-_inv_x_sqrt_x²m1(x) = :(inv(abs($x)) * inv(sqrt(abs($x) - 1) * sqrt(abs($x) + 1)))
 
 # binary #
 #--------#
