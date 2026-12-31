@@ -247,9 +247,16 @@ _abs_deriv(x) = signbit(x) ? -one(x) : one(x)
 @define_diffrule SpecialFunctions.expint(ν, x)    = 
     :NaN, :( -SpecialFunctions.expint($ν - 1, $x) )
 
-# derivative wrt to `s` is not implemented
-@define_diffrule SpecialFunctions.zeta(s, z)      =
-    :NaN, :( - $s * SpecialFunctions.zeta($s + 1, $z)  )
+# The generalized zeta uses squared arguments, so terms with negative real
+# part have the opposite derivative from terms with positive real part.
+# The derivative with respect to s is not implemented.
+@define_diffrule SpecialFunctions.zeta(s, z) =
+    :NaN, :(if real($z) < 0
+        -$s * (2 * SpecialFunctions.zeta($s + 1, $z + ceil(-real($z))) -
+               SpecialFunctions.zeta($s + 1, $z))
+    else
+        -$s * SpecialFunctions.zeta($s + 1, $z)
+    end)
 
 # ternary #
 #---------#
