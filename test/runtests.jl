@@ -121,6 +121,17 @@ non_diffeable_arg_functions = [(:Base, :rem2pi, 2), (:Base, :ldexp, 2), (:Base, 
     end
 end
 
+@testset "Generalized zeta derivative" begin
+    _, dz = DiffRules.diffrule(:SpecialFunctions, :zeta, :s, :z)
+    rule = eval(:((s, z) -> $dz))
+    for s in (1.5, 2.0, 3.0), z in (0.7, -0.3, -1.7, -3.2, 0.7 + 0.4im, -0.3 + 0.4im, -1.7 - 0.2im)
+        h = 1e-4
+        f = x -> SpecialFunctions.zeta(s, x)
+        numerical = (f(z - 2h) - 8f(z - h) + 8f(z + h) - f(z + 2h)) / (12h)
+        @test rule(s, z) ≈ numerical rtol=1e-7 atol=1e-8
+    end
+end
+
 # Treat rem2pi separately because of its non-numeric second argument:
 derivs = DiffRules.diffrule(:Base, :rem2pi, :x, :y)
 for xtype in [:Float64, :BigFloat, :Int64]
